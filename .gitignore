@@ -46,3 +46,8 @@ Thumbs.db
 # ngrok
 ngrok.exe
 ngrok.zip
+
+# Environment variables and secrets
+.env
+.env.local
+.env.production
