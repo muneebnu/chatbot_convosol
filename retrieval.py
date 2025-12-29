@@ -1,49 +1,51 @@
 # retrieval.py - Query Embedding & Search
-# Uses ChromaDB and local sentence-transformers for query embeddings (consistent with ingest.py)
-import chromadb
+# Uses FAISS and local sentence-transformers for query embeddings
+import pickle
+import numpy as np
+import faiss
 from embeddings import get_embedding
 from config import TOP_K
+import os
 
-# Lazy-loaded ChromaDB client and collection
-_client = None
-_collection = None
+# Lazy-loaded FAISS index and chunks
+_index = None
+_chunks = None
 
-def _get_collection():
-    """Lazy load ChromaDB collection to avoid blocking startup."""
-    global _client, _collection
-    if _client is None:
-        _client = chromadb.PersistentClient(path="db")
-    if _collection is None:
+def _load_faiss_data():
+    """Lazy load FAISS index and chunks."""
+    global _index, _chunks
+    if _index is None:
         try:
-            _collection = _client.get_collection(name="documents")
+            # Load FAISS index
+            _index = faiss.read_index("db/index.faiss")
+            # Load chunks data
+            with open("db/chunks.pkl", "rb") as f:
+                _chunks = pickle.load(f)
         except Exception as e:
-            raise RuntimeError(f"Failed to load ChromaDB collection: {e}")
-    return _collection
+            raise RuntimeError(f"Failed to load FAISS data: {e}")
+    return _index, _chunks
 
 def retrieve_top_k(query, top_k=TOP_K):
-    """Get the query embedding using local model and retrieve top-k chunks relevant to the query using ChromaDB."""
+    """Get the query embedding using local model and retrieve top-k chunks relevant to the query using FAISS."""
     # Get query embedding from local model
     embedding = get_embedding(query, task_type="retrieval_query")
-
-    # Query ChromaDB
-    collection = _get_collection()
-    results = collection.query(
-        query_embeddings=[embedding],
-        n_results=top_k
-    )
-
-    # Format results to match original return format
+    
+    # Load FAISS index and chunks
+    index, chunks = _load_faiss_data()
+    
+    # Convert embedding to numpy array and reshape for FAISS
+    query_vector = np.array(embedding, dtype=np.float32).reshape(1, -1)
+    
+    # Search FAISS index
+    scores, indices = index.search(query_vector, top_k)
+    
+    # Format results
     formatted_results = []
-    if results['documents'] and len(results['documents']) > 0:
-        for i in range(len(results['documents'][0])):
-            distance = results['distances'][0][i] if results['distances'] else 0
-            # Convert distance to similarity score (ChromaDB returns distances, lower is better)
-            score = 1 - distance
-            chunk = {
-                'text': results['documents'][0][i],
-                'filename': results['metadatas'][0][i].get('filename', ''),
-                'chunk_index': results['metadatas'][0][i].get('chunk_index', 0)
-            }
-            formatted_results.append((float(score), chunk))
-
+    for i in range(len(indices[0])):
+        if indices[0][i] != -1:  # Valid result
+            chunk_idx = indices[0][i]
+            score = float(scores[0][i])
+            chunk = chunks[chunk_idx]
+            formatted_results.append((score, chunk))
+    
     return formatted_results
